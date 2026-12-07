@@ -16,6 +16,18 @@
   }
 }
 
+@layer utilities {
+  .text-2xs {
+    font-size: 0.7rem;
+    line-height: 1rem;
+  }
+
+  .text-3xs {
+    font-size: 0.65rem;
+    line-height: 0.9rem;
+  }
+}
+
 /* Custom CSS utilities for mobile feel */
 .safe-pb {
   padding-bottom: env(safe-area-inset-bottom);
@@ -48,11 +60,11 @@
   animation: slideUp 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-/* Clean Native Print Receipt Styling */
+/* Clean Native Print Receipt Styling (A6 Bold & High-Contrast Black) */
 @media print {
   @page {
-    size: auto;
-    margin: 5mm;
+    size: A6 portrait;
+    margin: 3mm;
   }
 
   /* Force clean white background and disable screen container width constraints */
@@ -83,6 +95,9 @@
   .printable-bill-container,
   .printable-bill-container * {
     visibility: visible !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 
   /* Break out of screen max-w-md container during print */
@@ -95,36 +110,40 @@
     max-width: 100% !important;
     box-sizing: border-box !important;
     margin: 0 !important;
-    padding: 4mm 6mm !important;
+    padding: 3mm 4mm !important;
     background: #ffffff !important;
     color: #000000 !important;
     box-shadow: none !important;
     border: none !important;
-    font-size: 10pt !important;
-    line-height: 1.3 !important;
+    border-radius: 0 !important;
+    font-size: 11pt !important;
+    font-weight: 700 !important;
+    line-height: 1.35 !important;
   }
 
   .printable-bill-container img {
     display: block !important;
-    max-height: 48px !important;
+    max-height: 54px !important;
     width: auto !important;
     margin: 0 auto 4px auto !important;
   }
 
   .printable-bill-container h2 {
-    font-size: 14pt !important;
+    font-size: 16pt !important;
+    font-weight: 900 !important;
     margin-bottom: 2px !important;
   }
 
   .printable-bill-container table {
-    font-size: 9.5pt !important;
+    font-size: 10.5pt !important;
     width: 100% !important;
-    margin-bottom: 6px !important;
+    margin-bottom: 8px !important;
   }
 
   .printable-bill-container td,
   .printable-bill-container th {
-    padding-top: 3px !important;
-    padding-bottom: 3px !important;
+    padding-top: 4px !important;
+    padding-bottom: 4px !important;
+    font-weight: 700 !important;
   }
 }
