@@ -75,6 +75,7 @@ export default function App() {
   const [billExtra2Name, setBillExtra2Name] = useState('');
   const [billExtra2Amount, setBillExtra2Amount] = useState('0');
   const [billDiscount, setBillDiscount] = useState('0');
+  const [billCustomNote, setBillCustomNote] = useState('');
   const [billNotes, setBillNotes] = useState('Thank you for staying with us!');
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
   const [syncedBillSuccess, setSyncedBillSuccess] = useState(false);
@@ -320,7 +321,7 @@ export default function App() {
 
     const element = billRef.current;
     const canvas = await html2canvas(element, {
-      scale: 4, // Ultra-high DPI for sharp solid black bold letters
+      scale: 4, // Ultra-high DPI for sharp colorful print
       useCORS: true,
       backgroundColor: '#ffffff',
       logging: false,
@@ -328,23 +329,18 @@ export default function App() {
       onclone: (clonedDoc) => {
         const clonedBill = clonedDoc.getElementById('printable-bill');
         if (clonedBill) {
-          clonedBill.style.width = '340px';
-          clonedBill.style.maxWidth = '340px';
-          clonedBill.style.padding = '5px 7px';
+          clonedBill.style.width = '360px';
+          clonedBill.style.maxWidth = '360px';
+          clonedBill.style.minHeight = '524px';
+          clonedBill.style.display = 'flex';
+          clonedBill.style.flexDirection = 'column';
+          clonedBill.style.justifyContent = 'space-between';
+          clonedBill.style.padding = '8px';
           clonedBill.style.margin = '0';
           clonedBill.style.borderRadius = '0';
           clonedBill.style.border = 'none';
           clonedBill.style.boxShadow = 'none';
           clonedBill.style.backgroundColor = '#ffffff';
-          clonedBill.style.color = '#000000';
-          clonedBill.style.fontWeight = '700';
-          clonedBill.querySelectorAll('*').forEach((el) => {
-            el.style.color = '#000000';
-            const w = clonedDoc.defaultView?.getComputedStyle(el)?.fontWeight;
-            if (!w || parseInt(w, 10) < 700) {
-              el.style.fontWeight = '700';
-            }
-          });
         }
       }
     });
@@ -352,7 +348,7 @@ export default function App() {
     return { canvas, jsPDF };
   };
 
-  // Download resized Bill PDF (Width 103mm x Height 149mm / 10.3cm x 14.9cm) - Clean, Bold, Large Print!
+  // Download resized Bill PDF (Width 103mm x Height 149mm / 10.3cm x 14.9cm) - Colorful & Full-Paper Fill!
   const handleDownloadA6Pdf = async () => {
     if (!billRef.current) return;
     setDownloadingPdf(true);
@@ -369,9 +365,9 @@ export default function App() {
         format: [pdfWidth, pdfHeight]
       });
 
-      const margin = 1.5; // Minimal 1.5mm edge margin -> 100mm x 146mm print area
-      const availableWidth = pdfWidth - (margin * 2); // 100mm
-      const availableHeight = pdfHeight - (margin * 2); // 146mm
+      const margin = 1; // 1mm safe edge margin -> 101mm x 147mm full-bleed print area
+      const availableWidth = pdfWidth - (margin * 2); // 101mm
+      const availableHeight = pdfHeight - (margin * 2); // 147mm
 
       let renderWidth = availableWidth;
       let renderHeight = (canvas.height * renderWidth) / canvas.width;
@@ -383,7 +379,7 @@ export default function App() {
       }
 
       const x = (pdfWidth - renderWidth) / 2;
-      const y = renderHeight < (pdfHeight - 6) ? Math.max(margin, (pdfHeight - renderHeight) / 2) : margin;
+      const y = renderHeight < (pdfHeight - 4) ? Math.max(margin, (pdfHeight - renderHeight) / 2) : margin;
 
       pdf.addImage(imgData, 'PNG', x, y, renderWidth, renderHeight, undefined, 'FAST');
       
@@ -1058,6 +1054,20 @@ export default function App() {
                 />
               </div>
 
+              {/* Notes Input (Shown above TOTAL if typed) */}
+              <div className="space-y-1">
+                <label className="text-3xs font-bold text-sky-400 uppercase tracking-wider block">
+                  Notes (Optional - Total එකට උඩින් පෙන්වීමට)
+                </label>
+                <textarea 
+                  rows={2}
+                  placeholder="Type bill note here (e.g. Advance paid / Breakfast included)..."
+                  value={billCustomNote}
+                  onChange={(e) => setBillCustomNote(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-sky-500 resize-none"
+                />
+              </div>
+
               {/* Action Buttons */}
               <div className="space-y-2.5 pt-2">
                 {/* Primary Download Button: Resized 103mm x 149mm PDF */}
@@ -1122,111 +1132,158 @@ export default function App() {
             <div 
               ref={billRef}
               id="printable-bill"
-              className="bg-white text-black rounded-2xl p-3.5 shadow-2xl border-2 border-black printable-bill-container font-bold"
+              className="bg-white text-black rounded-2xl p-2.5 shadow-2xl border-2 border-[#1e3a8a] printable-bill-container flex flex-col justify-between gap-2 font-bold"
             >
-              {/* Receipt Header */}
-              <div className="text-center border-b-2 border-black pb-2 mb-2">
-                <img 
-                  src={SENASUMA_LOGO_B64} 
-                  alt="" 
-                  className="h-14 mx-auto mb-1 object-contain block" 
-                />
-                <h2 className="text-[28px] font-black text-black tracking-tight uppercase leading-none mt-0.5">SENASUMA INN</h2>
-                <p className="text-[16px] font-black text-black mt-0.5 leading-tight">Waterfall Road, Ella</p>
-                <p className="text-[13.5px] text-black font-black leading-snug mt-0.5">
-                  Tel: +9471 411 0 211
-                  <br />
-                  Email: senasumahomestay@gmail.com
-                </p>
-                <div className="mt-1.5 py-1.5 px-2 border-y-2 border-black bg-white text-[14px] font-black text-black uppercase tracking-wider leading-none">
+              {/* 1. Navy Blue & White Header Banner */}
+              <div 
+                className="rounded-xl p-2 flex items-center gap-2.5 shadow-sm"
+                style={{ background: 'linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%)', borderBottom: '4px solid #93c5fd' }}
+              >
+                <div className="bg-white rounded-lg px-2 py-1 shrink-0 shadow border-2 border-white flex items-center justify-center">
+                  <img 
+                    src={SENASUMA_LOGO_B64} 
+                    alt="Senasuma Inn" 
+                    className="h-12 w-auto max-w-[115px] object-contain block" 
+                  />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <h2 className="text-[21px] font-black tracking-tight uppercase leading-none text-white">SENASUMA INN</h2>
+                  <p className="text-[13px] font-extrabold text-[#dbeafe] mt-0.5 leading-tight">Waterfall Road, Ella</p>
+                  <p className="text-[11.5px] font-bold text-white leading-snug mt-0.5">Tel: +9471 411 0 211</p>
+                  <p className="text-[10.5px] font-bold text-[#e2e8f0] leading-tight truncate">senasumahomestay@gmail.com</p>
+                </div>
+              </div>
+
+              {/* 2. Receipt Title & Number Strip */}
+              <div 
+                className="rounded-lg px-2.5 py-1.5 flex items-center justify-between border-2"
+                style={{ backgroundColor: '#f8fafc', borderColor: '#1e3a8a' }}
+              >
+                <span className="text-[11.5px] font-black uppercase tracking-wide text-[#0f172a]">
                   GUEST ACCOMMODATION RECEIPT
-                </div>
-                <p className="text-[13.5px] text-black font-black mt-1.5">Date: {getTodayString()} | Receipt #{receiptNo}</p>
+                </span>
+                <span className="text-[11.5px] font-black px-2 py-0.5 rounded text-white bg-[#1e3a8a]">
+                  #{receiptNo}
+                </span>
               </div>
 
-              {/* Guest & Stay Details */}
-              <div className="grid grid-cols-2 gap-2 text-sm mb-2 bg-white p-2 rounded-xl border-2 border-black">
+              {/* 3. Issue Date Row */}
+              <div className="flex justify-between items-center px-0.5 text-[12px] font-black text-black">
+                <span>Date: {getTodayString()}</span>
+                <span className="px-2 py-0.5 rounded text-[11px] font-black border border-[#1e3a8a] bg-[#eff6ff] text-[#1e3a8a]">
+                  Senasuma Inn • Ella
+                </span>
+              </div>
+
+              {/* 4. Guest & Stay Details */}
+              <div 
+                className="grid grid-cols-2 gap-x-3 gap-y-1.5 p-2 rounded-xl border-2"
+                style={{ backgroundColor: '#f8fafc', borderColor: '#1e3a8a' }}
+              >
                 <div>
-                  <span className="text-black text-xs uppercase font-black block leading-tight">GUEST NAME</span>
-                  <span className="font-black text-black text-[15.5px] leading-tight block mt-0.5">{billGuestName || 'Guest Customer'}</span>
+                  <span className="text-[#1e3a8a] text-[10.5px] uppercase font-black block leading-tight">GUEST NAME</span>
+                  <span className="font-black text-black text-[14px] leading-tight block mt-0.5">{billGuestName || 'Guest Customer'}</span>
                 </div>
                 <div>
-                  <span className="text-black text-xs uppercase font-black block leading-tight">ROOM / ACCOMMODATION</span>
-                  <span className="font-black text-black text-[15.5px] leading-tight block mt-0.5">{billRoomNo || 'Standard Room'}</span>
+                  <span className="text-[#1e3a8a] text-[10.5px] uppercase font-black block leading-tight">ROOM / ACCOMMODATION</span>
+                  <span className="font-black text-black text-[14px] leading-tight block mt-0.5">{billRoomNo || 'Standard Room'}</span>
                 </div>
                 <div>
-                  <span className="text-black text-xs uppercase font-black block leading-tight">CHECK-IN</span>
-                  <span className="font-black text-black text-[15.5px] leading-tight block mt-0.5">{billCheckIn}</span>
+                  <span className="text-[#1e3a8a] text-[10.5px] uppercase font-black block leading-tight">CHECK-IN</span>
+                  <span className="font-black text-black text-[13.5px] leading-tight block mt-0.5">{billCheckIn}</span>
                 </div>
                 <div>
-                  <span className="text-black text-xs uppercase font-black block leading-tight">CHECK-OUT</span>
-                  <span className="font-black text-black text-[15.5px] leading-tight block mt-0.5">{billCheckOut}</span>
+                  <span className="text-[#1e3a8a] text-[10.5px] uppercase font-black block leading-tight">CHECK-OUT</span>
+                  <span className="font-black text-black text-[13.5px] leading-tight block mt-0.5">{billCheckOut}</span>
                 </div>
               </div>
 
-              {/* Itemized Charges Table */}
-              <table className="w-full text-[14px] text-left border-collapse mb-2 text-black">
-                <thead>
-                  <tr className="border-b-2 border-black text-black font-black text-[12.5px] uppercase">
-                    <th className="py-1.5 pr-1">DESCRIPTION</th>
-                    <th className="py-1.5 px-1 text-center">QTY</th>
-                    <th className="py-1.5 px-1 text-right">RATE</th>
-                    <th className="py-1.5 pl-1 text-right">TOTAL</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y-2 divide-black font-black text-black">
-                  <tr>
-                    <td className="py-2 pr-1 font-black text-black leading-tight text-[14.5px]">
-                      {billUsdAmount.trim() && (
-                        <div className="text-[13.5px] font-black text-black tracking-wide mb-0.5 uppercase">
-                          USD {billUsdAmount.trim().replace(/^USD\s*/i, '')}
-                        </div>
-                      )}
-                      <div>Room Accommodation</div>
-                    </td>
-                    <td className="py-2 px-1 text-center font-black text-black whitespace-nowrap text-[13.5px]">{billNights} Nights</td>
-                    <td className="py-2 px-1 text-right font-black text-black whitespace-nowrap text-[13.5px]">රු. {(parseFloat(billRate)||0).toLocaleString()}</td>
-                    <td className="py-2 pl-1 text-right font-black text-black whitespace-nowrap text-[14.5px]">රු. {roomTotal.toLocaleString()}</td>
-                  </tr>
-                  {extra1Val > 0 && (
-                    <tr>
-                      <td className="py-2 pr-1 font-black text-black text-[14.5px]">{billExtra1Name.trim() || 'Extra Charge 1'}</td>
-                      <td className="py-2 px-1 text-center font-black text-black text-[13.5px]">1</td>
-                      <td className="py-2 px-1 text-right font-black text-black whitespace-nowrap text-[13.5px]">රු. {extra1Val.toLocaleString()}</td>
-                      <td className="py-2 pl-1 text-right font-black text-black whitespace-nowrap text-[14.5px]">රු. {extra1Val.toLocaleString()}</td>
+              {/* 5. Itemized Charges Table */}
+              <div className="flex-1 flex flex-col justify-start">
+                <table className="w-full text-[13px] text-left border-collapse rounded-lg overflow-hidden text-black">
+                  <thead>
+                    <tr className="text-white font-black text-[11.5px] uppercase" style={{ backgroundColor: '#1e3a8a' }}>
+                      <th className="py-1.5 px-2">DESCRIPTION</th>
+                      <th className="py-1.5 px-1 text-center">QTY</th>
+                      <th className="py-1.5 px-1 text-right">RATE</th>
+                      <th className="py-1.5 px-2 text-right">TOTAL</th>
                     </tr>
-                  )}
-                  {extra2Val > 0 && (
-                    <tr>
-                      <td className="py-2 pr-1 font-black text-black text-[14.5px]">{billExtra2Name.trim() || 'Extra Charge 2'}</td>
-                      <td className="py-2 px-1 text-center font-black text-black text-[13.5px]">1</td>
-                      <td className="py-2 px-1 text-right font-black text-black whitespace-nowrap text-[13.5px]">රු. {extra2Val.toLocaleString()}</td>
-                      <td className="py-2 pl-1 text-right font-black text-black whitespace-nowrap text-[14.5px]">රු. {extra2Val.toLocaleString()}</td>
+                  </thead>
+                  <tbody className="divide-y divide-[#cbd5e1] font-black text-black">
+                    <tr className="bg-white">
+                      <td className="py-1.5 px-1.5 font-black text-black leading-tight text-[13.5px]">
+                        {billUsdAmount.trim() && (
+                          <span 
+                            className="inline-block px-1.5 py-0.5 rounded text-[11px] font-black tracking-wide mb-0.5 uppercase"
+                            style={{ backgroundColor: '#eff6ff', color: '#1e3a8a', border: '1.5px solid #1e3a8a' }}
+                          >
+                            USD {billUsdAmount.trim().replace(/^USD\s*/i, '')}
+                          </span>
+                        )}
+                        <div>Room Accommodation</div>
+                      </td>
+                      <td className="py-1.5 px-1 text-center font-black text-black whitespace-nowrap text-[13px]">{billNights} Nights</td>
+                      <td className="py-1.5 px-1 text-right font-black text-black whitespace-nowrap text-[13px]">රු. {(parseFloat(billRate)||0).toLocaleString()}</td>
+                      <td className="py-1.5 px-1.5 text-right font-black text-black whitespace-nowrap text-[13.5px]">රු. {roomTotal.toLocaleString()}</td>
                     </tr>
-                  )}
-                  {discountTotal > 0 && (
-                    <tr className="text-black">
-                      <td className="py-2 pr-1 font-black text-[14.5px]">Special Discount</td>
-                      <td className="py-2 px-1 text-center font-black text-[13.5px]">-</td>
-                      <td className="py-2 px-1 text-right font-black text-[13.5px]">-</td>
-                      <td className="py-2 pl-1 text-right font-black whitespace-nowrap text-[14.5px]">- රු. {discountTotal.toLocaleString()}</td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
+                    {extra1Val > 0 && (
+                      <tr className="bg-[#f8fafc]">
+                        <td className="py-1.5 px-1.5 font-black text-black text-[13.5px]">{billExtra1Name.trim() || 'Extra Charge 1'}</td>
+                        <td className="py-1.5 px-1 text-center font-black text-black text-[13px]">1</td>
+                        <td className="py-1.5 px-1 text-right font-black text-black whitespace-nowrap text-[13px]">රු. {extra1Val.toLocaleString()}</td>
+                        <td className="py-1.5 px-1.5 text-right font-black text-black whitespace-nowrap text-[13.5px]">රු. {extra1Val.toLocaleString()}</td>
+                      </tr>
+                    )}
+                    {extra2Val > 0 && (
+                      <tr className="bg-white">
+                        <td className="py-1.5 px-1.5 font-black text-black text-[13.5px]">{billExtra2Name.trim() || 'Extra Charge 2'}</td>
+                        <td className="py-1.5 px-1 text-center font-black text-black text-[13px]">1</td>
+                        <td className="py-1.5 px-1 text-right font-black text-black whitespace-nowrap text-[13px]">රු. {extra2Val.toLocaleString()}</td>
+                        <td className="py-1.5 px-1.5 text-right font-black text-black whitespace-nowrap text-[13.5px]">රු. {extra2Val.toLocaleString()}</td>
+                      </tr>
+                    )}
+                    {discountTotal > 0 && (
+                      <tr className="bg-[#fff1f2] text-[#be123c]">
+                        <td className="py-1.5 px-1.5 font-black text-[13.5px]">Special Discount</td>
+                        <td className="py-1.5 px-1 text-center font-black text-[13px]">-</td>
+                        <td className="py-1.5 px-1 text-right font-black text-[13px]">-</td>
+                        <td className="py-1.5 px-1.5 text-right font-black whitespace-nowrap text-[13.5px]">- රු. {discountTotal.toLocaleString()}</td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
 
-              {/* Total Calculation Card */}
-              <div className="border-t-2 border-b-2 border-black py-2 flex justify-between items-center mb-2">
-                <span className="font-black text-[22px] text-black uppercase tracking-wider">TOTAL</span>
-                <span className="text-[25px] font-black text-black Outfit">
+              {/* Optional Custom Notes Box (Displayed above TOTAL only when typed) */}
+              {billCustomNote.trim() && (
+                <div 
+                  className="rounded-xl px-2.5 py-1.5 border-2 bg-[#f8fafc]"
+                  style={{ borderColor: '#1e3a8a' }}
+                >
+                  <span className="text-[10px] font-black uppercase tracking-wider text-[#1e3a8a] block leading-tight">
+                    NOTES
+                  </span>
+                  <p className="text-[12.5px] font-bold text-black leading-snug mt-0.5 whitespace-pre-wrap">
+                    {billCustomNote}
+                  </p>
+                </div>
+              )}
+
+              {/* 6. Navy Blue & White Total Highlight Bar */}
+              <div 
+                className="rounded-xl px-3 py-2 flex justify-between items-center border-2"
+                style={{ background: 'linear-gradient(90deg, #0f172a 0%, #1e3a8a 100%)', borderColor: '#0f172a' }}
+              >
+                <span className="font-black text-[20px] text-white uppercase tracking-wider">TOTAL</span>
+                <span className="text-[24px] font-black text-white Outfit">
                   රු. {billGrandTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                 </span>
               </div>
 
-              {/* Receipt Footer */}
-              <div className="text-center text-[14px] text-black border-t-2 border-dashed border-black pt-1.5 space-y-0.5">
-                <p className="not-italic font-black text-black">"{billNotes}"</p>
-                <p className="text-[14px] text-black font-black tracking-wide">Created by Kasunj IT Team</p>
+              {/* 7. Clean White & Navy Footer */}
+              <div className="rounded-lg py-1.5 px-2 text-center border-t-2 border-[#1e3a8a] bg-white">
+                <p className="not-italic font-extrabold text-[#0f172a] text-[12px] leading-tight">"{billNotes}"</p>
+                <p className="text-[9.5px] text-[#1e3a8a] font-bold tracking-wide mt-0.5">Created by Kasunj IT Team</p>
               </div>
             </div>
           </div>
