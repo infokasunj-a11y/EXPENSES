@@ -222,6 +222,28 @@ app.get('/api/passport-status', (req, res) => {
   res.json({ configured: Boolean(apiKey) });
 });
 
+let cachedGeminiModel = null;
+
+async function discoverActiveGeminiModels(apiKey) {
+  try {
+    const listUrl = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`;
+    const listRes = await fetch(listUrl);
+    if (!listRes.ok) return [];
+    const listData = await listRes.json();
+    const valid = (listData.models || [])
+      .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+      .map((m) => String(m.name || '').replace(/^models\//, ''))
+      .filter((name) => name && /gemini/i.test(name) && !/embedding|imagen|veo|tts|aqa|robotics|audio/i.test(name));
+
+    const flashModels = valid.filter((n) => /flash/i.test(n)).sort().reverse();
+    const otherModels = valid.filter((n) => !/flash/i.test(n)).sort().reverse();
+    return [...flashModels, ...otherModels];
+  } catch (err) {
+    console.error('[WARN] Failed to list Gemini models:', err.message);
+    return [];
+  }
+}
+
 // Scan Passport Image with Gemini Vision AI + ICAO 9303 MRZ Checksum Verification
 app.post('/api/scan-passport', async (req, res) => {
   try {
@@ -281,26 +303,51 @@ app.post('/api/scan-passport', async (req, res) => {
       }
     };
 
-    const models = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+    const triedModels = new Set();
+    const initialModels = [cachedGeminiModel, 'gemini-3.8-flash', 'gemini-flash-latest', 'gemini-2.5-flash'].filter(Boolean);
     let geminiResult = null;
     let lastErrorText = '';
 
-    for (const model of models) {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const apiRes = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
+    const tryModelList = async (modelList) => {
+      for (const model of modelList) {
+        if (triedModels.has(model)) continue;
+        triedModels.add(model);
 
-      if (apiRes.ok) {
-        geminiResult = await apiRes.json();
-        break;
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const apiRes = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+
+        if (apiRes.ok) {
+          cachedGeminiModel = model;
+          geminiResult = await apiRes.json();
+          return { ok: true };
+        }
+
+        lastErrorText = await apiRes.text();
+        console.error(`[WARN] Gemini model ${model} returned ${apiRes.status}:`, lastErrorText.slice(0, 300));
+        if (apiRes.status === 401 || apiRes.status === 403) {
+          return { authError: true };
+        }
       }
+      return { ok: false };
+    };
 
-      lastErrorText = await apiRes.text();
-      console.error(`[WARN] Gemini model ${model} returned ${apiRes.status}:`, lastErrorText.slice(0, 300));
-      if (apiRes.status === 401 || apiRes.status === 403) {
+    const firstAttempt = await tryModelList(initialModels);
+    if (firstAttempt.authError) {
+      return res.status(401).json({
+        error: 'GEMINI_API_KEY_INVALID',
+        message: 'Invalid Gemini API key or permission denied.'
+      });
+    }
+
+    // If hardcoded models were retired/404, dynamically discover active models for this API key
+    if (!geminiResult) {
+      const discovered = await discoverActiveGeminiModels(apiKey);
+      const secondAttempt = await tryModelList(discovered.slice(0, 5));
+      if (secondAttempt.authError) {
         return res.status(401).json({
           error: 'GEMINI_API_KEY_INVALID',
           message: 'Invalid Gemini API key or permission denied.'
