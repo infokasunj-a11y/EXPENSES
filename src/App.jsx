@@ -5,7 +5,8 @@ import {
   Edit2, X, BarChart2, List, Settings, Search, 
   RefreshCw, TrendingUp, Calendar, User, ArrowUpRight, 
   ArrowDownRight, Building2, Percent, Sparkles, PieChart, ShieldCheck,
-  Printer, FileText, CheckCircle2, Download, Image as ImageIcon, Loader2
+  Printer, FileText, CheckCircle2, Download, Image as ImageIcon, Loader2,
+  Camera, Upload, Users, Globe, AlertTriangle
 } from 'lucide-react';
 import { SENASUMA_LOGO_B64 } from './logoData';
 
@@ -89,12 +90,40 @@ export default function App() {
   const [filterCategory, setFilterCategory] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
 
+  // Guest Passport Scanner & Day Summary States
+  const [guests, setGuests] = useState([]);
+  const [guestFullName, setGuestFullName] = useState('');
+  const [guestCountry, setGuestCountry] = useState('');
+  const [guestPassportNo, setGuestPassportNo] = useState('');
+  const [guestDob, setGuestDob] = useState('');
+  const [guestGender, setGuestGender] = useState('');
+  const [guestRoomNo, setGuestRoomNo] = useState('Deluxe Room #101');
+  const [guestCheckIn, setGuestCheckIn] = useState(getTodayString());
+  const [guestCheckOut, setGuestCheckOut] = useState(getTodayString());
+  const [guestCount, setGuestCount] = useState('1');
+  const [guestNotes, setGuestNotes] = useState('');
+  const [guestMrzVerified, setGuestMrzVerified] = useState(false);
+  const [editingGuestId, setEditingGuestId] = useState(null);
+  const [scanningPassport, setScanningPassport] = useState(false);
+  const [scanStatusMsg, setScanStatusMsg] = useState(null);
+  const [scanPreviewUrl, setScanPreviewUrl] = useState('');
+  const [passportApiReady, setPassportApiReady] = useState(true);
+  const [savingGuest, setSavingGuest] = useState(false);
+  const [summaryDate, setSummaryDate] = useState(getTodayString());
+  const [summaryFilterMode, setSummaryFilterMode] = useState('arrivals'); // 'arrivals' | 'staying'
+  const [downloadingSummaryPdf, setDownloadingSummaryPdf] = useState(false);
+  const summaryRef = useRef(null);
+  const cameraInputRef = useRef(null);
+  const galleryInputRef = useRef(null);
+
   // Host info
   const [hostUrl, setHostUrl] = useState('');
 
-  // Fetch Transactions on Mount
+  // Fetch Transactions & Guests on Mount
   useEffect(() => {
     fetchTransactions();
+    fetchGuests();
+    checkPassportStatus();
     setHostUrl(window.location.origin);
   }, []);
 
@@ -418,6 +447,320 @@ export default function App() {
     window.print();
   };
 
+  // --- Passport AI Scanner, Guest Register & Day Summary Handlers ---
+  const fetchGuests = async () => {
+    try {
+      const response = await fetch('/api/guests', {
+        headers: { 'ngrok-skip-browser-warning': 'true' }
+      });
+      if (!response.ok) return;
+      const data = await response.json();
+      setGuests(Array.isArray(data) ? data : []);
+    } catch (err) {
+      console.error('Failed to fetch guests:', err);
+    }
+  };
+
+  const checkPassportStatus = async () => {
+    try {
+      const res = await fetch('/api/passport-status', {
+        headers: { 'ngrok-skip-browser-warning': 'true' }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setPassportApiReady(Boolean(data.configured));
+      }
+    } catch (err) {
+      console.error('Status check error:', err);
+    }
+  };
+
+  const compressPassportImage = (file) => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read image file'));
+    reader.onload = (ev) => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image format'));
+      img.onload = () => {
+        const maxDim = 1600;
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          if (width > height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, width, height);
+        const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.88);
+        resolve(compressedDataUrl);
+      };
+      img.src = ev.target.result;
+    };
+    reader.readAsDataURL(file);
+  });
+
+  const handlePassportFileChange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+
+    setScanningPassport(true);
+    setScanStatusMsg(null);
+    setGuestMrzVerified(false);
+
+    try {
+      const compressedDataUrl = await compressPassportImage(file);
+      setScanPreviewUrl(compressedDataUrl);
+
+      const response = await fetch('/api/scan-passport', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'ngrok-skip-browser-warning': 'true'
+        },
+        body: JSON.stringify({
+          imageBase64: compressedDataUrl,
+          mimeType: 'image/jpeg'
+        })
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        if (data.error === 'GEMINI_API_KEY_MISSING') {
+          setPassportApiReady(false);
+          setScanStatusMsg({
+            type: 'warning',
+            text: 'Server එකට GEMINI_API_KEY දාන්න ඕන. Render Dashboard -> Environment Variables වල GEMINI_API_KEY add කරන්න.'
+          });
+        } else {
+          setScanStatusMsg({
+            type: 'error',
+            text: data.message || 'Passport scan failed. Please retake a clear photo or enter manually.'
+          });
+        }
+        return;
+      }
+
+      if (data.fullName) setGuestFullName(data.fullName);
+      if (data.country) setGuestCountry(data.country);
+      if (data.passportNo) setGuestPassportNo(data.passportNo);
+      if (data.dob) setGuestDob(data.dob);
+      if (data.gender) setGuestGender(data.gender);
+      setGuestMrzVerified(Boolean(data.mrzVerified));
+
+      setScanStatusMsg({
+        type: data.mrzVerified ? 'verified' : 'success',
+        text: data.mrzVerified
+          ? '✓ Passport Scanned & MRZ Math Verified! (100% Accurate)'
+          : 'Passport scanned via Vision AI. Please quickly verify details and tap Save.'
+      });
+    } catch (err) {
+      console.error('Passport scan failed:', err);
+      setScanStatusMsg({
+        type: 'error',
+        text: 'Network error scanning passport. Please check internet connection.'
+      });
+    } finally {
+      setScanningPassport(false);
+    }
+  };
+
+  const resetGuestForm = () => {
+    setEditingGuestId(null);
+    setGuestFullName('');
+    setGuestCountry('');
+    setGuestPassportNo('');
+    setGuestDob('');
+    setGuestGender('');
+    setGuestRoomNo('Deluxe Room #101');
+    setGuestCheckIn(getTodayString());
+    setGuestCheckOut(getTodayString());
+    setGuestCount('1');
+    setGuestNotes('');
+    setGuestMrzVerified(false);
+    setScanStatusMsg(null);
+    setScanPreviewUrl('');
+  };
+
+  const handleSaveGuest = async (e) => {
+    e.preventDefault();
+    if (!guestFullName.trim() && !guestPassportNo.trim()) {
+      alert('Please enter Guest Name or Passport No');
+      return;
+    }
+
+    setSavingGuest(true);
+    try {
+      const payload = {
+        fullName: guestFullName.trim(),
+        country: guestCountry.trim(),
+        passportNo: guestPassportNo.trim().toUpperCase(),
+        dob: guestDob,
+        gender: guestGender,
+        roomNo: guestRoomNo.trim() || 'Deluxe Room #101',
+        checkIn: guestCheckIn || getTodayString(),
+        checkOut: guestCheckOut || guestCheckIn || getTodayString(),
+        guestCount: Math.max(1, parseInt(guestCount, 10) || 1),
+        notes: guestNotes.trim(),
+        mrzVerified: guestMrzVerified
+      };
+
+      const url = editingGuestId ? `/api/guests/${editingGuestId}` : '/api/guests';
+      const method = editingGuestId ? 'PUT' : 'POST';
+
+      const response = await fetch(url, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          'ngrok-skip-browser-warning': 'true'
+        },
+        body: JSON.stringify(payload)
+      });
+
+      if (!response.ok) throw new Error('Failed to save guest');
+
+      await fetchGuests();
+      setSummaryDate(payload.checkIn);
+      resetGuestForm();
+      setScanStatusMsg({
+        type: 'verified',
+        text: editingGuestId ? 'Guest record updated!' : 'Guest saved to Day Summary!'
+      });
+    } catch (err) {
+      alert('Error saving guest record. Check your connection.');
+      console.error(err);
+    } finally {
+      setSavingGuest(false);
+    }
+  };
+
+  const handleEditGuest = (g) => {
+    setEditingGuestId(g.id);
+    setGuestFullName(g.fullName || '');
+    setGuestCountry(g.country || '');
+    setGuestPassportNo(g.passportNo || '');
+    setGuestDob(g.dob || '');
+    setGuestGender(g.gender || '');
+    setGuestRoomNo(g.roomNo || 'Deluxe Room #101');
+    setGuestCheckIn(g.checkIn || getTodayString());
+    setGuestCheckOut(g.checkOut || getTodayString());
+    setGuestCount((g.guestCount || 1).toString());
+    setGuestNotes(g.notes || '');
+    setGuestMrzVerified(Boolean(g.mrzVerified));
+    setScanStatusMsg(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleDeleteGuest = async (id) => {
+    if (!confirm('Delete this guest check-in record?')) return;
+    try {
+      const res = await fetch(`/api/guests/${id}`, {
+        method: 'DELETE',
+        headers: { 'ngrok-skip-browser-warning': 'true' }
+      });
+      if (!res.ok) throw new Error('Failed to delete guest');
+      await fetchGuests();
+    } catch (err) {
+      alert('Error deleting guest record.');
+      console.error(err);
+    }
+  };
+
+  const handleSendGuestToBill = (g) => {
+    setBillGuestName(g.fullName || '');
+    setBillRoomNo(g.roomNo || 'Deluxe Room #101');
+    if (g.checkIn) setBillCheckIn(g.checkIn);
+    if (g.checkOut) setBillCheckOut(g.checkOut);
+    if (g.checkIn && g.checkOut) {
+      const diffMs = new Date(g.checkOut) - new Date(g.checkIn);
+      const nights = Math.max(1, Math.round(diffMs / (1000 * 60 * 60 * 24)));
+      if (!isNaN(nights)) setBillNights(nights.toString());
+    }
+    setActiveTab('bills');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const shiftSummaryDate = (deltaDays) => {
+    const base = new Date(`${summaryDate || getTodayString()}T00:00:00`);
+    base.setDate(base.getDate() + deltaDays);
+    const y = base.getFullYear();
+    const m = String(base.getMonth() + 1).padStart(2, '0');
+    const d = String(base.getDate()).padStart(2, '0');
+    setSummaryDate(`${y}-${m}-${d}`);
+  };
+
+  const handleDownloadSummaryPdf = async () => {
+    if (!summaryRef.current) return;
+    setDownloadingSummaryPdf(true);
+    try {
+      const { jsPDF, html2canvas } = await getPdfTools();
+      if (!html2canvas || !jsPDF) {
+        throw new Error('PDF libraries could not be loaded');
+      }
+      if (document.fonts && document.fonts.ready) {
+        await document.fonts.ready;
+      }
+
+      const canvas = await html2canvas(summaryRef.current, {
+        scale: 3,
+        useCORS: true,
+        backgroundColor: '#ffffff',
+        logging: false,
+        windowWidth: 820,
+        onclone: (clonedDoc) => {
+          const el = clonedDoc.getElementById('printable-day-summary');
+          if (el) {
+            el.style.width = '760px';
+            el.style.maxWidth = '760px';
+            el.style.padding = '20px';
+            el.style.margin = '0';
+            el.style.borderRadius = '0';
+            el.style.border = 'none';
+            el.style.boxShadow = 'none';
+            el.style.backgroundColor = '#ffffff';
+          }
+        }
+      });
+
+      const imgData = canvas.toDataURL('image/png');
+      const pdf = new jsPDF({
+        orientation: 'portrait',
+        unit: 'mm',
+        format: 'a4'
+      });
+
+      const pdfWidth = 210;
+      const pdfHeight = 297;
+      const margin = 8;
+      const availableWidth = pdfWidth - margin * 2;
+      const availableHeight = pdfHeight - margin * 2;
+
+      let renderWidth = availableWidth;
+      let renderHeight = (canvas.height * renderWidth) / canvas.width;
+      if (renderHeight > availableHeight) {
+        renderHeight = availableHeight;
+        renderWidth = (canvas.width * renderHeight) / canvas.height;
+      }
+
+      const x = (pdfWidth - renderWidth) / 2;
+      pdf.addImage(imgData, 'PNG', x, margin, renderWidth, renderHeight, undefined, 'FAST');
+      pdf.save(`Senasuma_Inn_Day_Summary_${summaryDate}.pdf`);
+    } catch (err) {
+      console.error('Summary PDF error:', err);
+      alert('Error generating Day Summary PDF. Check your internet connection.');
+    } finally {
+      setDownloadingSummaryPdf(false);
+    }
+  };
+
   // Date Navigation Helpers
   const nextMonth = () => {
     if (currentMonth === 11) {
@@ -512,6 +855,19 @@ export default function App() {
     })
     .sort((a, b) => b.amount - a.amount);
 
+  // Day Summary filtered guests
+  const daySummaryGuests = guests.filter(g => {
+    const ci = g.checkIn || '';
+    const co = g.checkOut || ci;
+    if (summaryFilterMode === 'arrivals') {
+      return ci === summaryDate;
+    }
+    // All Staying on summaryDate
+    return ci <= summaryDate && co >= summaryDate;
+  });
+
+  const daySummaryTotalPax = daySummaryGuests.reduce((sum, g) => sum + (parseInt(g.guestCount, 10) || 1), 0);
+
   // Category Icon helper
   const getCategoryIcon = (categoryName, type) => {
     const pool = type === 'income' ? CATEGORIES.income : CATEGORIES.expense;
@@ -556,13 +912,30 @@ export default function App() {
               <p className="text-2xs text-indigo-300 font-medium">Family Budget & Hotel Tracker</p>
             </div>
           </div>
-          <button 
-            onClick={fetchTransactions}
-            className="p-2.5 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/10 backdrop-blur-md transition active:scale-95"
-            disabled={loading}
-          >
-            <RefreshCw size={18} className={`text-indigo-200 ${loading ? 'animate-spin' : ''}`} />
-          </button>
+          <div className="flex items-center space-x-1.5">
+            <button 
+              onClick={() => setActiveTab('analytics')}
+              title="Analytics"
+              className={`p-2 rounded-2xl border backdrop-blur-md transition active:scale-95 ${activeTab === 'analytics' ? 'bg-amber-500/20 border-amber-400/50 text-amber-300' : 'bg-white/10 hover:bg-white/15 border-white/10 text-indigo-200'}`}
+            >
+              <BarChart2 size={17} />
+            </button>
+            <button 
+              onClick={() => setActiveTab('settings')}
+              title="Settings & QR"
+              className={`p-2 rounded-2xl border backdrop-blur-md transition active:scale-95 ${activeTab === 'settings' ? 'bg-amber-500/20 border-amber-400/50 text-amber-300' : 'bg-white/10 hover:bg-white/15 border-white/10 text-indigo-200'}`}
+            >
+              <Settings size={17} />
+            </button>
+            <button 
+              onClick={() => { fetchTransactions(); fetchGuests(); }}
+              title="Refresh Data"
+              className="p-2 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/10 backdrop-blur-md transition active:scale-95"
+              disabled={loading}
+            >
+              <RefreshCw size={17} className={`text-indigo-200 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
         </div>
 
         {/* Month Selector */}
@@ -1289,6 +1662,459 @@ export default function App() {
           </div>
         )}
 
+        {/* Tab 3.5: AI Passport Scanner, Guest Register & Day Summary */}
+        {activeTab === 'guests' && (
+          <div className="space-y-5 fade-in">
+            {/* Hidden Camera & Gallery File Inputs */}
+            <input
+              ref={cameraInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={handlePassportFileChange}
+              className="hidden"
+            />
+            <input
+              ref={galleryInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handlePassportFileChange}
+              className="hidden"
+            />
+
+            {/* Passport AI Scanner & Check-In Form Card */}
+            <form onSubmit={handleSaveGuest} className="bg-slate-800/80 rounded-3xl p-5 shadow-sm border border-slate-700/60 space-y-4 no-print">
+              <div className="flex justify-between items-center border-b border-slate-700/60 pb-3">
+                <h3 className="font-bold text-slate-100 text-sm flex items-center gap-2">
+                  <Globe size={18} className="text-sky-400" />
+                  Passport AI Scanner &amp; Check-In
+                </h3>
+                <span className={`text-3xs font-bold px-2 py-0.5 rounded-md border ${passportApiReady ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' : 'bg-amber-500/20 text-amber-300 border-amber-500/30'}`}>
+                  {passportApiReady ? 'Vision AI + MRZ' : 'API Key Needed'}
+                </span>
+              </div>
+
+              {!passportApiReady && (
+                <div className="bg-amber-950/50 border border-amber-500/40 text-amber-200 text-2xs p-3 rounded-2xl space-y-1">
+                  <div className="flex items-center gap-1.5 font-bold text-amber-300">
+                    <AlertTriangle size={15} /> GEMINI_API_KEY Setup Needed on Render
+                  </div>
+                  <p className="leading-relaxed text-amber-100/90">
+                    AI Passport Scan වැඩ කරන්න Render Dashboard → Environment Variables වලට Free <strong>GEMINI_API_KEY</strong> එක add කරන්න. (එතකන් manual enter කරන්නත් පුළුවන්.)
+                  </p>
+                </div>
+              )}
+
+              {/* Camera & Gallery Upload Buttons */}
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => cameraInputRef.current?.click()}
+                  disabled={scanningPassport}
+                  className="py-3 px-3 bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 text-white font-extrabold rounded-2xl text-xs shadow-lg active:scale-98 transition flex items-center justify-center gap-2"
+                >
+                  {scanningPassport ? (
+                    <Loader2 size={16} className="animate-spin" />
+                  ) : (
+                    <Camera size={16} />
+                  )}
+                  <span>{scanningPassport ? 'Scanning...' : 'Take Photo'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => galleryInputRef.current?.click()}
+                  disabled={scanningPassport}
+                  className="py-3 px-3 bg-slate-700/80 hover:bg-slate-700 text-white font-bold rounded-2xl text-xs shadow-md active:scale-98 transition flex items-center justify-center gap-2 border border-slate-600"
+                >
+                  <Upload size={16} className="text-amber-400" />
+                  <span>Upload Image</span>
+                </button>
+              </div>
+
+              {/* Thumbnail + Scan Status */}
+              {scanPreviewUrl && (
+                <div className="flex items-center gap-3 bg-slate-900/70 p-2.5 rounded-2xl border border-slate-700/60">
+                  <img src={scanPreviewUrl} alt="Passport preview" className="w-16 h-11 object-cover rounded-lg border border-slate-600 shrink-0" />
+                  <div className="min-w-0 flex-1 text-2xs">
+                    {scanningPassport ? (
+                      <p className="text-sky-300 font-semibold flex items-center gap-1.5">
+                        <Loader2 size={13} className="animate-spin" /> Reading Passport &amp; Verifying MRZ...
+                      </p>
+                    ) : (
+                      <p className="text-slate-300 font-medium">Passport photo captured &amp; processed.</p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {scanStatusMsg && (
+                <div
+                  className={`text-2xs p-3 rounded-2xl border flex items-center gap-2 font-semibold ${
+                    scanStatusMsg.type === 'verified'
+                      ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-200'
+                      : scanStatusMsg.type === 'success'
+                      ? 'bg-sky-950/60 border-sky-500/50 text-sky-200'
+                      : scanStatusMsg.type === 'warning'
+                      ? 'bg-amber-950/60 border-amber-500/50 text-amber-200'
+                      : 'bg-rose-950/60 border-rose-500/50 text-rose-200'
+                  }`}
+                >
+                  {scanStatusMsg.type === 'verified' || scanStatusMsg.type === 'success' ? (
+                    <CheckCircle2 size={16} className="shrink-0" />
+                  ) : (
+                    <AlertTriangle size={16} className="shrink-0" />
+                  )}
+                  <p className="flex-1">{scanStatusMsg.text}</p>
+                </div>
+              )}
+
+              {/* Guest Fields */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <label className="text-3xs font-bold text-slate-400 uppercase tracking-wider block">Guest Full Name</label>
+                  {guestMrzVerified && (
+                    <span className="text-[10px] font-bold text-emerald-400 flex items-center gap-1">
+                      <CheckCircle2 size={11} /> MRZ Verified
+                    </span>
+                  )}
+                </div>
+                <input
+                  type="text"
+                  placeholder="e.g. Hans Mueller"
+                  value={guestFullName}
+                  onChange={(e) => setGuestFullName(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:border-sky-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-3xs font-bold text-slate-400 uppercase tracking-wider block">Country / Nationality</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Germany"
+                    value={guestCountry}
+                    onChange={(e) => setGuestCountry(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:border-sky-500"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-3xs font-bold text-slate-400 uppercase tracking-wider block">Passport No</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. C01X00T47"
+                    value={guestPassportNo}
+                    onChange={(e) => setGuestPassportNo(e.target.value.toUpperCase())}
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white uppercase focus:outline-none focus:border-sky-500"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-3xs font-bold text-slate-400 uppercase tracking-wider block">Date of Birth (DOB)</label>
+                  <input
+                    type="date"
+                    value={guestDob}
+                    onChange={(e) => setGuestDob(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:border-sky-500"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-3xs font-bold text-slate-400 uppercase tracking-wider block">Room &amp; Guests</label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <input
+                      type="text"
+                      placeholder="Room"
+                      value={guestRoomNo}
+                      onChange={(e) => setGuestRoomNo(e.target.value)}
+                      className="col-span-2 px-2.5 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:border-sky-500"
+                    />
+                    <input
+                      type="number"
+                      min="1"
+                      value={guestCount}
+                      onChange={(e) => setGuestCount(e.target.value)}
+                      title="No. of Guests"
+                      className="px-2 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white text-center focus:outline-none focus:border-sky-500"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-3xs font-bold text-slate-400 uppercase tracking-wider block">Check-in Date</label>
+                  <input
+                    type="date"
+                    value={guestCheckIn}
+                    onChange={(e) => setGuestCheckIn(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:border-sky-500"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-3xs font-bold text-slate-400 uppercase tracking-wider block">Check-out Date</label>
+                  <input
+                    type="date"
+                    value={guestCheckOut}
+                    onChange={(e) => setGuestCheckOut(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:border-sky-500"
+                  />
+                </div>
+              </div>
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="submit"
+                  disabled={savingGuest}
+                  className="flex-1 py-3 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white font-extrabold rounded-2xl text-xs shadow-lg active:scale-98 transition flex items-center justify-center gap-1.5"
+                >
+                  {savingGuest ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />}
+                  <span>{editingGuestId ? 'Update Guest Record' : 'Save Guest Check-In'}</span>
+                </button>
+                {(editingGuestId || guestFullName || guestPassportNo) && (
+                  <button
+                    type="button"
+                    onClick={resetGuestForm}
+                    className="px-3.5 py-3 bg-slate-700 hover:bg-slate-600 text-slate-200 font-bold rounded-2xl text-xs transition"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </form>
+
+            {/* Day Summary Filter & Controls Card */}
+            <div className="bg-slate-800/80 rounded-3xl p-4 shadow-sm border border-slate-700/60 space-y-3 no-print">
+              <div className="flex justify-between items-center">
+                <h3 className="font-bold text-slate-100 text-xs flex items-center gap-1.5">
+                  <Users size={16} className="text-amber-400" /> Day Summary Register
+                </h3>
+                <span className="text-3xs bg-indigo-500/20 text-indigo-300 font-bold px-2.5 py-1 rounded-full border border-indigo-500/30">
+                  {daySummaryGuests.length} Entries • {daySummaryTotalPax} Pax
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => shiftSummaryDate(-1)}
+                  className="px-2.5 py-2 bg-slate-900 hover:bg-slate-700 border border-slate-700 rounded-xl text-xs text-indigo-300 font-bold"
+                >
+                  ◀
+                </button>
+                <input
+                  type="date"
+                  value={summaryDate}
+                  onChange={(e) => setSummaryDate(e.target.value)}
+                  className="flex-1 px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white font-semibold focus:outline-none focus:border-amber-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => shiftSummaryDate(1)}
+                  className="px-2.5 py-2 bg-slate-900 hover:bg-slate-700 border border-slate-700 rounded-xl text-xs text-indigo-300 font-bold"
+                >
+                  ▶
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSummaryDate(getTodayString())}
+                  className="px-2.5 py-2 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 rounded-xl text-3xs text-amber-300 font-bold"
+                >
+                  Today
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSummaryFilterMode('arrivals')}
+                  className={`py-2 text-2xs font-bold rounded-xl transition ${summaryFilterMode === 'arrivals' ? 'bg-indigo-600 text-white shadow' : 'bg-slate-900/70 text-slate-400'}`}
+                >
+                  Check-ins on Date
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSummaryFilterMode('staying')}
+                  className={`py-2 text-2xs font-bold rounded-xl transition ${summaryFilterMode === 'staying' ? 'bg-indigo-600 text-white shadow' : 'bg-slate-900/70 text-slate-400'}`}
+                >
+                  All Staying Guests
+                </button>
+              </div>
+
+              {/* Saved Guests Interactive Cards for Quick Edit / Send to Bill / Delete */}
+              <div className="space-y-2 max-h-60 overflow-y-auto pr-0.5">
+                {daySummaryGuests.length === 0 ? (
+                  <div className="bg-slate-900/50 rounded-2xl p-4 text-center text-slate-400 text-2xs border border-dashed border-slate-700">
+                    No guest records for {summaryDate}. Scan a passport above to add one!
+                  </div>
+                ) : (
+                  daySummaryGuests.map((g, idx) => (
+                    <div key={g.id} className="bg-slate-900/80 rounded-2xl p-3 border border-slate-700/70 flex items-center justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[10px] font-bold text-slate-400">#{idx + 1}</span>
+                          <h4 className="font-bold text-xs text-white truncate">{g.fullName || 'Unnamed Guest'}</h4>
+                          {g.mrzVerified && (
+                            <span className="text-[9px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-1.5 py-0.5 rounded font-bold">
+                              MRZ ✓
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[10px] text-slate-300 mt-0.5">
+                          <span className="text-sky-300 font-semibold">{g.country || 'N/A'}</span> • PP: <strong className="text-white">{g.passportNo || '-'}</strong> • DOB: {g.dob || '-'}
+                        </p>
+                        <p className="text-[10px] text-slate-400 mt-0.5">
+                          {g.roomNo} ({g.guestCount || 1} Pax) • {g.checkIn} → {g.checkOut}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleSendGuestToBill(g)}
+                          title="Create Bill for this Guest"
+                          className="px-2 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 rounded-lg text-[10px] font-bold"
+                        >
+                          Bill
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleEditGuest(g)}
+                          className="p-1.5 text-slate-400 hover:text-indigo-400 rounded-lg hover:bg-slate-800"
+                        >
+                          <Edit2 size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteGuest(g.id)}
+                          className="p-1.5 text-slate-400 hover:text-rose-400 rounded-lg hover:bg-slate-800"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {/* Download / Print Day Summary Buttons */}
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleDownloadSummaryPdf}
+                  disabled={downloadingSummaryPdf}
+                  className="py-3 bg-gradient-to-r from-amber-400 to-amber-600 hover:from-amber-300 hover:to-amber-500 text-slate-950 font-black rounded-2xl text-xs shadow-lg active:scale-98 transition flex items-center justify-center gap-1.5"
+                >
+                  {downloadingSummaryPdf ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
+                  <span>{downloadingSummaryPdf ? 'Generating...' : 'Download Day Summary'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handlePrint}
+                  className="py-3 bg-slate-700 hover:bg-slate-600 text-white font-bold rounded-2xl text-xs shadow-md active:scale-98 transition flex items-center justify-center gap-1.5 border border-slate-600"
+                >
+                  <Printer size={15} className="text-sky-400" />
+                  <span>Print Summary</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Printable A4 Day Summary Preview Card */}
+            <div
+              ref={summaryRef}
+              id="printable-day-summary"
+              className="bg-white text-black rounded-2xl p-3.5 shadow-2xl border-2 border-[#1e3a8a] printable-summary-container space-y-3"
+            >
+              {/* Navy Blue & White Report Header */}
+              <div
+                className="rounded-xl p-2.5 flex items-center justify-between gap-2.5"
+                style={{ background: 'linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%)', borderBottom: '4px solid #93c5fd' }}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="bg-white rounded-lg px-2 py-1 shrink-0 border-2 border-white flex items-center justify-center">
+                    <img src={SENASUMA_LOGO_B64} alt="Senasuma Inn" className="h-10 w-auto max-w-[95px] object-contain block" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-base font-black text-white uppercase tracking-tight leading-none">SENASUMA INN</h2>
+                    <p className="text-[11px] font-bold text-[#dbeafe] mt-0.5">Waterfall Road, Ella • Tel: +9471 411 0 211</p>
+                    <p className="text-[10px] font-bold text-[#e2e8f0]">DAILY GUEST REGISTER &amp; SUMMARY</p>
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  <div className="text-[10px] font-bold text-[#dbeafe] uppercase">DATE</div>
+                  <div className="text-xs font-black text-white">{summaryDate}</div>
+                </div>
+              </div>
+
+              {/* Stats Bar */}
+              <div className="grid grid-cols-3 gap-2 text-center bg-[#f8fafc] p-2 rounded-xl border border-[#1e3a8a]">
+                <div>
+                  <span className="text-[9px] font-black uppercase text-[#1e3a8a] block">FILTER MODE</span>
+                  <span className="text-[11px] font-black text-black">{summaryFilterMode === 'arrivals' ? 'Check-ins' : 'All Staying'}</span>
+                </div>
+                <div>
+                  <span className="text-[9px] font-black uppercase text-[#1e3a8a] block">RECORDS</span>
+                  <span className="text-[11px] font-black text-black">{daySummaryGuests.length} Entries</span>
+                </div>
+                <div>
+                  <span className="text-[9px] font-black uppercase text-[#1e3a8a] block">TOTAL GUESTS</span>
+                  <span className="text-[11px] font-black text-black">{daySummaryTotalPax} Pax</span>
+                </div>
+              </div>
+
+              {/* Guest Table */}
+              <table className="w-full text-[10px] text-left border-collapse text-black">
+                <thead>
+                  <tr className="text-white font-black uppercase" style={{ backgroundColor: '#1e3a8a' }}>
+                    <th className="py-1.5 px-1.5">#</th>
+                    <th className="py-1.5 px-1.5">GUEST NAME</th>
+                    <th className="py-1.5 px-1.5">COUNTRY</th>
+                    <th className="py-1.5 px-1.5">PASSPORT NO</th>
+                    <th className="py-1.5 px-1.5">DOB</th>
+                    <th className="py-1.5 px-1.5">ROOM / STAY</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#cbd5e1] font-bold text-black">
+                  {daySummaryGuests.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-4 text-center text-slate-600 font-bold">
+                        No guest check-ins recorded for {summaryDate}.
+                      </td>
+                    </tr>
+                  ) : (
+                    daySummaryGuests.map((g, idx) => (
+                      <tr key={g.id} className={idx % 2 === 0 ? 'bg-white' : 'bg-[#f8fafc]'}>
+                        <td className="py-1.5 px-1.5 font-black">{idx + 1}</td>
+                        <td className="py-1.5 px-1.5 font-black">
+                          {g.fullName || '-'}
+                          {g.guestCount > 1 ? ` (${g.guestCount}p)` : ''}
+                        </td>
+                        <td className="py-1.5 px-1.5 font-bold">{g.country || '-'}</td>
+                        <td className="py-1.5 px-1.5 font-black">{g.passportNo || '-'}</td>
+                        <td className="py-1.5 px-1.5 whitespace-nowrap">{g.dob || '-'}</td>
+                        <td className="py-1.5 px-1.5">
+                          <div>{g.roomNo || '-'}</div>
+                          <div className="text-[9px] text-[#1e3a8a]">{g.checkIn}→{g.checkOut}</div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+
+              <div className="border-t border-[#1e3a8a] pt-1.5 flex justify-between items-center text-[9px] font-bold text-[#1e3a8a]">
+                <span>Senasuma Inn • Waterfall Road, Ella</span>
+                <span>Created by Kasunj IT Team</span>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Tab 4: Analytics */}
         {activeTab === 'analytics' && (
           <div className="space-y-5 fade-in">
@@ -1474,11 +2300,11 @@ export default function App() {
         </button>
 
         <button 
-          onClick={() => setActiveTab('analytics')}
-          className={`flex flex-col items-center space-y-1 transition ${activeTab === 'analytics' ? 'text-amber-400 font-bold' : 'text-slate-400 hover:text-slate-200'}`}
+          onClick={() => setActiveTab('guests')}
+          className={`flex flex-col items-center space-y-1 transition ${activeTab === 'guests' ? 'text-amber-400 font-bold' : 'text-slate-400 hover:text-slate-200'}`}
         >
-          <BarChart2 size={18} />
-          <span className="text-[9px]">Analytics</span>
+          <Users size={18} />
+          <span className="text-[9px]">Guests</span>
         </button>
       </nav>
 
