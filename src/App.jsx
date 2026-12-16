@@ -555,6 +555,7 @@ export default function App() {
       if (data.dob) setGuestDob(data.dob);
       if (data.gender) setGuestGender(data.gender);
       setGuestMrzVerified(Boolean(data.mrzVerified));
+      setPassportApiReady(true);
 
       setScanStatusMsg({
         type: data.mrzVerified ? 'verified' : 'success',
@@ -928,7 +929,7 @@ export default function App() {
               <Settings size={17} />
             </button>
             <button 
-              onClick={() => { fetchTransactions(); fetchGuests(); }}
+              onClick={() => { fetchTransactions(); fetchGuests(); checkPassportStatus(); }}
               title="Refresh Data"
               className="p-2 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/10 backdrop-blur-md transition active:scale-95"
               disabled={loading}
@@ -2300,7 +2301,7 @@ export default function App() {
         </button>
 
         <button 
-          onClick={() => setActiveTab('guests')}
+          onClick={() => { setActiveTab('guests'); checkPassportStatus(); fetchGuests(); }}
           className={`flex flex-col items-center space-y-1 transition ${activeTab === 'guests' ? 'text-amber-400 font-bold' : 'text-slate-400 hover:text-slate-200'}`}
         >
           <Users size={18} />
