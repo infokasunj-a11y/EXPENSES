@@ -5,7 +5,10 @@ const crypto = require('crypto');
 class JSONDatabase {
   constructor(filePath) {
     this.filePath = filePath || path.join(__dirname, 'data', 'transactions.json');
+    this.guestsFilePath = path.join(path.dirname(this.filePath), 'guests.json');
     this.backupDir = path.join(__dirname, 'data', 'backups');
+    this.transactionsKey = 'family-budget:transactions';
+    this.guestsKey = 'senasuma:guests';
     
     // Cloud Mode (Vercel KV / Upstash Redis) config
     this.kvUrl = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || process.env.REDIS_URL || null;
@@ -57,13 +60,21 @@ class JSONDatabase {
         this.recoverLatestBackupSync() || this.writeRawSync([]);
       }
     }
+
+    if (!fs.existsSync(this.guestsFilePath)) {
+      this.writeFileAtomicSync(this.guestsFilePath, []);
+    }
   }
 
   // Synchronous helpers only used in constructor/init for local mode
-  writeRawSync(data) {
-    const tempPath = `${this.filePath}.tmp`;
+  writeFileAtomicSync(targetPath, data) {
+    const tempPath = `${targetPath}.tmp`;
     fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), 'utf8');
-    fs.renameSync(tempPath, this.filePath);
+    fs.renameSync(tempPath, targetPath);
+  }
+
+  writeRawSync(data) {
+    this.writeFileAtomicSync(this.filePath, data);
   }
 
   recoverLatestBackupSync() {
@@ -88,16 +99,16 @@ class JSONDatabase {
     return false;
   }
 
-  // Core Async Read/Write operations
+  // Core Async Read/Write operations (shared across collections)
 
-  async readRaw() {
+  async readCollection(kvKey, localFilePath) {
     // 1. Try @vercel/kv client if available
     if (this.kv) {
       try {
-        const data = await this.kv.get('family-budget:transactions');
+        const data = await this.kv.get(kvKey);
         return Array.isArray(data) ? data : (typeof data === 'string' ? JSON.parse(data) : []);
       } catch (e) {
-        console.error('[WARN] @vercel/kv get failed, attempting direct REST fetch fallback:', e.message);
+        console.error(`[WARN] @vercel/kv get(${kvKey}) failed, attempting direct REST fetch fallback:`, e.message);
       }
     }
 
@@ -105,7 +116,7 @@ class JSONDatabase {
     if (this.kvUrl && this.kvToken) {
       try {
         const cleanUrl = this.kvUrl.replace(/\/+$/, '');
-        const res = await fetch(`${cleanUrl}/get/family-budget:transactions`, {
+        const res = await fetch(`${cleanUrl}/get/${encodeURIComponent(kvKey)}`, {
           headers: {
             'Authorization': `Bearer ${this.kvToken}`
           }
@@ -129,8 +140,8 @@ class JSONDatabase {
 
     // 3. Local file fallback
     try {
-      if (!fs.existsSync(this.filePath)) return [];
-      const content = fs.readFileSync(this.filePath, 'utf8');
+      if (!fs.existsSync(localFilePath)) return [];
+      const content = fs.readFileSync(localFilePath, 'utf8');
       return JSON.parse(content);
     } catch (err) {
       console.error('Failed to read local database file:', err);
@@ -138,17 +149,17 @@ class JSONDatabase {
     }
   }
 
-  async writeRaw(data) {
+  async writeCollection(kvKey, localFilePath, data, withBackup = false) {
     let cloudSaveSuccess = false;
 
     // 1. Try @vercel/kv client
     if (this.kv) {
       try {
-        await this.kv.set('family-budget:transactions', data);
-        console.log('[SUCCESS] Saved transactions to Cloud Redis via @vercel/kv client.');
+        await this.kv.set(kvKey, data);
+        console.log(`[SUCCESS] Saved ${kvKey} to Cloud Redis via @vercel/kv client.`);
         cloudSaveSuccess = true;
       } catch (e) {
-        console.error('[WARN] @vercel/kv set failed, attempting direct REST POST fallback:', e.message);
+        console.error(`[WARN] @vercel/kv set(${kvKey}) failed, attempting direct REST POST fallback:`, e.message);
       }
     }
 
@@ -156,7 +167,7 @@ class JSONDatabase {
     if (!cloudSaveSuccess && this.kvUrl && this.kvToken) {
       try {
         const cleanUrl = this.kvUrl.replace(/\/+$/, '');
-        const res = await fetch(`${cleanUrl}/set/family-budget:transactions`, {
+        const res = await fetch(`${cleanUrl}/set/${encodeURIComponent(kvKey)}`, {
           method: 'POST',
           headers: {
             'Authorization': `Bearer ${this.kvToken}`,
@@ -165,7 +176,7 @@ class JSONDatabase {
           body: JSON.stringify(data)
         });
         if (res.ok) {
-          console.log('[SUCCESS] Saved transactions to Upstash Cloud Redis via direct HTTP REST API.');
+          console.log(`[SUCCESS] Saved ${kvKey} to Upstash Cloud Redis via direct HTTP REST API.`);
           cloudSaveSuccess = true;
         } else {
           const errText = await res.text();
@@ -185,16 +196,24 @@ class JSONDatabase {
 
     // 3. Local file fallback
     try {
-      const tempPath = `${this.filePath}.tmp`;
-      fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), 'utf8');
-      fs.renameSync(tempPath, this.filePath);
-      this.autoBackup();
-      console.log('[SUCCESS] Saved transactions to local file database.');
+      this.writeFileAtomicSync(localFilePath, data);
+      if (withBackup) {
+        this.autoBackup();
+      }
+      console.log(`[SUCCESS] Saved ${kvKey} to local file database.`);
       return true;
     } catch (err) {
       console.error('Failed to write database file:', err);
       throw new Error(`LOCAL_DB_WRITE_FAILED: ${err.message}`);
     }
+  }
+
+  async readRaw() {
+    return this.readCollection(this.transactionsKey, this.filePath);
+  }
+
+  async writeRaw(data) {
+    return this.writeCollection(this.transactionsKey, this.filePath, data, true);
   }
 
   async getAll() {
@@ -283,6 +302,81 @@ class JSONDatabase {
 
     items.splice(index, 1);
     await this.writeRaw(items);
+    return true;
+  }
+
+  // --- Guest Register CRUD Operations ---
+
+  async getAllGuests() {
+    const rawData = await this.readCollection(this.guestsKey, this.guestsFilePath);
+    return rawData.sort((a, b) => {
+      const dateA = new Date(a.checkIn || a.createdAt);
+      const dateB = new Date(b.checkIn || b.createdAt);
+      if (dateA.getTime() !== dateB.getTime()) {
+        return dateB - dateA;
+      }
+      return new Date(b.createdAt) - new Date(a.createdAt);
+    });
+  }
+
+  async createGuest(guestData) {
+    const items = await this.readCollection(this.guestsKey, this.guestsFilePath);
+    const today = new Date().toISOString().split('T')[0];
+
+    const newGuest = {
+      id: crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2, 15),
+      fullName: (guestData.fullName || '').trim(),
+      country: (guestData.country || '').trim(),
+      passportNo: (guestData.passportNo || '').trim().toUpperCase(),
+      dob: (guestData.dob || '').trim(),
+      gender: (guestData.gender || '').trim(),
+      roomNo: (guestData.roomNo || 'Deluxe Room #101').trim(),
+      checkIn: guestData.checkIn || today,
+      checkOut: guestData.checkOut || guestData.checkIn || today,
+      guestCount: Math.max(1, parseInt(guestData.guestCount, 10) || 1),
+      notes: (guestData.notes || '').trim(),
+      mrzVerified: Boolean(guestData.mrzVerified),
+      createdAt: new Date().toISOString()
+    };
+
+    items.push(newGuest);
+    await this.writeCollection(this.guestsKey, this.guestsFilePath, items, false);
+    return newGuest;
+  }
+
+  async updateGuest(id, updatedData) {
+    const items = await this.readCollection(this.guestsKey, this.guestsFilePath);
+    const index = items.findIndex(item => item.id === id);
+    if (index === -1) return null;
+
+    const current = items[index];
+    items[index] = {
+      ...current,
+      fullName: updatedData.fullName !== undefined ? updatedData.fullName.trim() : current.fullName,
+      country: updatedData.country !== undefined ? updatedData.country.trim() : current.country,
+      passportNo: updatedData.passportNo !== undefined ? updatedData.passportNo.trim().toUpperCase() : current.passportNo,
+      dob: updatedData.dob !== undefined ? updatedData.dob.trim() : current.dob,
+      gender: updatedData.gender !== undefined ? updatedData.gender.trim() : current.gender,
+      roomNo: updatedData.roomNo !== undefined ? updatedData.roomNo.trim() : current.roomNo,
+      checkIn: updatedData.checkIn || current.checkIn,
+      checkOut: updatedData.checkOut || current.checkOut,
+      guestCount: updatedData.guestCount !== undefined ? Math.max(1, parseInt(updatedData.guestCount, 10) || 1) : current.guestCount,
+      notes: updatedData.notes !== undefined ? updatedData.notes.trim() : current.notes,
+      mrzVerified: updatedData.mrzVerified !== undefined ? Boolean(updatedData.mrzVerified) : current.mrzVerified,
+      updatedAt: new Date().toISOString()
+    };
+
+    await this.writeCollection(this.guestsKey, this.guestsFilePath, items, false);
+    return items[index];
+  }
+
+  async deleteGuest(id) {
+    const items = await this.readCollection(this.guestsKey, this.guestsFilePath);
+    const index = items.findIndex(item => item.id === id);
+    if (index === -1) return false;
+
+    items.splice(index, 1);
+    await this.writeCollection(this.guestsKey, this.guestsFilePath, items, false);
     return true;
   }
 
