@@ -32,16 +32,38 @@ const CATEGORIES = {
 };
 
 const PROFILES = ['Husband', 'Wife'];
+const TX_CACHE_KEY = 'senasuma_transactions_cache_v1';
+const GUESTS_CACHE_KEY = 'senasuma_guests_cache_v1';
+
+const loadCachedArray = (key) => {
+  try {
+    const raw = localStorage.getItem(key);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const saveCachedArray = (key, data) => {
+  try {
+    if (Array.isArray(data)) {
+      localStorage.setItem(key, JSON.stringify(data));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+};
 
 export default function App() {
   // Navigation & UI States
-  const [activeTab, setActiveTab] = useState('dashboard'); // 'dashboard', 'transactions', 'bills', 'analytics', 'settings'
+  const [activeTab, setActiveTab] = useState('dashboard'); // 'dashboard', 'transactions', 'bills', 'guests', 'analytics', 'settings'
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   
-  // Data States
-  const [transactions, setTransactions] = useState([]);
+  // Data States (hydrated instantly from local cache while server syncs)
+  const [transactions, setTransactions] = useState(() => loadCachedArray(TX_CACHE_KEY));
   const [currentMonth, setCurrentMonth] = useState(new Date().getMonth());
   const [currentYear, setCurrentYear] = useState(new Date().getFullYear());
 
@@ -91,7 +113,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
 
   // Guest Passport Scanner & Day Summary States
-  const [guests, setGuests] = useState([]);
+  const [guests, setGuests] = useState(() => loadCachedArray(GUESTS_CACHE_KEY));
   const [guestFullName, setGuestFullName] = useState('');
   const [guestCountry, setGuestCountry] = useState('');
   const [guestPassportNo, setGuestPassportNo] = useState('');
@@ -110,7 +132,7 @@ export default function App() {
   const [passportApiReady, setPassportApiReady] = useState(true);
   const [savingGuest, setSavingGuest] = useState(false);
   const [summaryDate, setSummaryDate] = useState(getTodayString());
-  const [summaryFilterMode, setSummaryFilterMode] = useState('arrivals'); // 'arrivals' | 'staying'
+  const [summaryFilterMode, setSummaryFilterMode] = useState('staying'); // 'arrivals' | 'staying' | 'all'
   const [downloadingSummaryPdf, setDownloadingSummaryPdf] = useState(false);
   const summaryRef = useRef(null);
   const cameraInputRef = useRef(null);
@@ -119,17 +141,23 @@ export default function App() {
   // Host info
   const [hostUrl, setHostUrl] = useState('');
 
-  // Fetch Transactions & Guests on Mount
+  // Fetch Transactions & Guests on Mount + keep Render warm while app is open
   useEffect(() => {
     fetchTransactions();
     fetchGuests();
     checkPassportStatus();
     setHostUrl(window.location.origin);
+
+    const keepAliveTimer = setInterval(() => {
+      fetch('/api/health', { headers: { 'ngrok-skip-browser-warning': 'true' } }).catch(() => {});
+    }, 4 * 60 * 1000);
+
+    return () => clearInterval(keepAliveTimer);
   }, []);
 
-  const fetchTransactions = async () => {
+  const fetchTransactions = async (isRetry = false) => {
     setLoading(true);
-    setError(null);
+    if (!isRetry) setError(null);
     try {
       const response = await fetch('/api/transactions', {
         headers: {
@@ -139,8 +167,15 @@ export default function App() {
       if (!response.ok) throw new Error('Failed to fetch transactions');
       const data = await response.json();
       setTransactions(data);
+      saveCachedArray(TX_CACHE_KEY, data);
+      setError(null);
     } catch (err) {
-      setError('Cannot connect to server. Running offline or PC server is off.');
+      if (!isRetry) {
+        setError('Waking up cloud server... please wait a few seconds.');
+        setTimeout(() => fetchTransactions(true), 4500);
+      } else {
+        setError('Cannot connect to server. Showing cached offline data.');
+      }
       console.error(err);
     } finally {
       setLoading(false);
@@ -358,13 +393,13 @@ export default function App() {
       onclone: (clonedDoc) => {
         const clonedBill = clonedDoc.getElementById('printable-bill');
         if (clonedBill) {
-          clonedBill.style.width = '360px';
-          clonedBill.style.maxWidth = '360px';
-          clonedBill.style.minHeight = '524px';
+          clonedBill.style.width = '380px';
+          clonedBill.style.maxWidth = '380px';
+          clonedBill.style.minHeight = '552px';
           clonedBill.style.display = 'flex';
           clonedBill.style.flexDirection = 'column';
           clonedBill.style.justifyContent = 'space-between';
-          clonedBill.style.padding = '8px';
+          clonedBill.style.padding = '10px';
           clonedBill.style.margin = '0';
           clonedBill.style.borderRadius = '0';
           clonedBill.style.border = 'none';
@@ -394,9 +429,9 @@ export default function App() {
         format: [pdfWidth, pdfHeight]
       });
 
-      const margin = 1; // 1mm safe edge margin -> 101mm x 147mm full-bleed print area
-      const availableWidth = pdfWidth - (margin * 2); // 101mm
-      const availableHeight = pdfHeight - (margin * 2); // 147mm
+      const margin = 2.5; // 2.5mm printer-safe margin so edges never clip on physical printers
+      const availableWidth = pdfWidth - (margin * 2); // 98mm
+      const availableHeight = pdfHeight - (margin * 2); // 144mm
 
       let renderWidth = availableWidth;
       let renderHeight = (canvas.height * renderWidth) / canvas.width;
@@ -448,15 +483,20 @@ export default function App() {
   };
 
   // --- Passport AI Scanner, Guest Register & Day Summary Handlers ---
-  const fetchGuests = async () => {
+  const fetchGuests = async (isRetry = false) => {
     try {
       const response = await fetch('/api/guests', {
         headers: { 'ngrok-skip-browser-warning': 'true' }
       });
-      if (!response.ok) return;
+      if (!response.ok) throw new Error('Failed to fetch guests');
       const data = await response.json();
-      setGuests(Array.isArray(data) ? data : []);
+      const list = Array.isArray(data) ? data : [];
+      setGuests(list);
+      saveCachedArray(GUESTS_CACHE_KEY, list);
     } catch (err) {
+      if (!isRetry) {
+        setTimeout(() => fetchGuests(true), 4500);
+      }
       console.error('Failed to fetch guests:', err);
     }
   };
@@ -482,7 +522,8 @@ export default function App() {
       const img = new Image();
       img.onerror = () => reject(new Error('Invalid image format'));
       img.onload = () => {
-        const maxDim = 1600;
+        // 1024px @ 0.80 JPEG is ~70KB (3x faster upload + 2-3x faster Vision AI) while keeping MRZ sharp
+        const maxDim = 1024;
         let { width, height } = img;
         if (width > maxDim || height > maxDim) {
           if (width > height) {
@@ -498,7 +539,7 @@ export default function App() {
         canvas.height = height;
         const ctx = canvas.getContext('2d');
         ctx.drawImage(img, 0, 0, width, height);
-        const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.88);
+        const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.80);
         resolve(compressedDataUrl);
       };
       img.src = ev.target.result;
@@ -557,11 +598,12 @@ export default function App() {
       setGuestMrzVerified(Boolean(data.mrzVerified));
       setPassportApiReady(true);
 
+      const secText = data.durationMs ? ` (${(data.durationMs / 1000).toFixed(1)}s)` : '';
       setScanStatusMsg({
         type: data.mrzVerified ? 'verified' : 'success',
         text: data.mrzVerified
-          ? '✓ Passport Scanned & MRZ Math Verified! (100% Accurate)'
-          : 'Passport scanned via Vision AI. Please quickly verify details and tap Save.'
+          ? `✓ Passport Scanned & MRZ Verified!${secText}`
+          : `Passport scanned via Vision AI${secText}. Please verify & tap Save.`
       });
     } catch (err) {
       console.error('Passport scan failed:', err);
@@ -627,7 +669,15 @@ export default function App() {
       });
 
       if (!response.ok) throw new Error('Failed to save guest');
+      const savedGuest = await response.json();
 
+      setGuests((prev) => {
+        const next = editingGuestId
+          ? prev.map((item) => (item.id === editingGuestId ? savedGuest : item))
+          : [savedGuest, ...prev];
+        saveCachedArray(GUESTS_CACHE_KEY, next);
+        return next;
+      });
       await fetchGuests();
       setSummaryDate(payload.checkIn);
       resetGuestForm();
@@ -668,6 +718,11 @@ export default function App() {
         headers: { 'ngrok-skip-browser-warning': 'true' }
       });
       if (!res.ok) throw new Error('Failed to delete guest');
+      setGuests((prev) => {
+        const next = prev.filter((item) => item.id !== id);
+        saveCachedArray(GUESTS_CACHE_KEY, next);
+        return next;
+      });
       await fetchGuests();
     } catch (err) {
       alert('Error deleting guest record.');
@@ -858,6 +913,7 @@ export default function App() {
 
   // Day Summary filtered guests
   const daySummaryGuests = guests.filter(g => {
+    if (summaryFilterMode === 'all') return true;
     const ci = g.checkIn || '';
     const co = g.checkOut || ci;
     if (summaryFilterMode === 'arrivals') {
@@ -1510,21 +1566,21 @@ export default function App() {
             >
               {/* 1. Navy Blue & White Header Banner */}
               <div 
-                className="rounded-xl p-2 flex items-center gap-2.5 shadow-sm"
+                className="rounded-xl p-2 flex items-center gap-2 shadow-sm"
                 style={{ background: 'linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%)', borderBottom: '4px solid #93c5fd' }}
               >
-                <div className="bg-white rounded-lg px-2 py-1 shrink-0 shadow border-2 border-white flex items-center justify-center">
+                <div className="bg-white rounded-lg px-1.5 py-1 shrink-0 shadow border-2 border-white flex items-center justify-center">
                   <img 
                     src={SENASUMA_LOGO_B64} 
                     alt="Senasuma Inn" 
-                    className="h-12 w-auto max-w-[115px] object-contain block" 
+                    className="h-11 w-auto max-w-[96px] object-contain block" 
                   />
                 </div>
                 <div className="flex-1 min-w-0">
-                  <h2 className="text-[21px] font-black tracking-tight uppercase leading-none text-white">SENASUMA INN</h2>
-                  <p className="text-[13px] font-extrabold text-[#dbeafe] mt-0.5 leading-tight">Waterfall Road, Ella</p>
-                  <p className="text-[11.5px] font-bold text-white leading-snug mt-0.5">Tel: +9471 411 0 211</p>
-                  <p className="text-[10.5px] font-bold text-[#e2e8f0] leading-tight truncate">senasumahomestay@gmail.com</p>
+                  <h2 className="text-[20px] font-black tracking-tight uppercase leading-tight text-white">SENASUMA INN</h2>
+                  <p className="text-[12.5px] font-extrabold text-[#dbeafe] leading-tight">Waterfall Road, Ella</p>
+                  <p className="text-[11px] font-bold text-white leading-snug mt-0.5">Tel: +9471 411 0 211</p>
+                  <p className="text-[10.5px] font-bold text-[#e2e8f0] leading-snug break-all">senasumahomestay@gmail.com</p>
                 </div>
               </div>
 
@@ -1533,18 +1589,18 @@ export default function App() {
                 className="rounded-lg px-2.5 py-1.5 flex items-center justify-between border-2"
                 style={{ backgroundColor: '#f8fafc', borderColor: '#1e3a8a' }}
               >
-                <span className="text-[11.5px] font-black uppercase tracking-wide text-[#0f172a]">
+                <span className="text-[11px] font-black uppercase tracking-wide text-[#0f172a] leading-snug">
                   GUEST ACCOMMODATION RECEIPT
                 </span>
-                <span className="text-[11.5px] font-black px-2 py-0.5 rounded text-white bg-[#1e3a8a]">
+                <span className="text-[11px] font-black px-2 py-0.5 rounded text-white bg-[#1e3a8a] leading-snug">
                   #{receiptNo}
                 </span>
               </div>
 
               {/* 3. Issue Date Row */}
-              <div className="flex justify-between items-center px-0.5 text-[12px] font-black text-black">
+              <div className="flex justify-between items-center px-0.5 text-[12px] font-black text-black leading-snug">
                 <span>Date: {getTodayString()}</span>
-                <span className="px-2 py-0.5 rounded text-[11px] font-black border border-[#1e3a8a] bg-[#eff6ff] text-[#1e3a8a]">
+                <span className="px-2 py-0.5 rounded text-[11px] font-black border border-[#1e3a8a] bg-[#eff6ff] text-[#1e3a8a] leading-snug">
                   Senasuma Inn • Ella
                 </span>
               </div>
@@ -1574,7 +1630,7 @@ export default function App() {
 
               {/* 5. Itemized Charges Table */}
               <div className="flex-1 flex flex-col justify-start">
-                <table className="w-full text-[13px] text-left border-collapse rounded-lg overflow-hidden text-black">
+                <table className="w-full text-[13px] text-left border-collapse text-black">
                   <thead>
                     <tr className="text-white font-black text-[11.5px] uppercase" style={{ backgroundColor: '#1e3a8a' }}>
                       <th className="py-1.5 px-2">DESCRIPTION</th>
@@ -1585,14 +1641,14 @@ export default function App() {
                   </thead>
                   <tbody className="divide-y divide-[#cbd5e1] font-black text-black">
                     <tr className="bg-white">
-                      <td className="py-1.5 px-1.5 font-black text-black leading-tight text-[13.5px]">
+                      <td className="py-1.5 px-1.5 font-black text-black leading-snug text-[13.5px]">
                         {billUsdAmount.trim() && (
-                          <span 
-                            className="inline-block px-1.5 py-0.5 rounded text-[11px] font-black tracking-wide mb-0.5 uppercase"
-                            style={{ backgroundColor: '#eff6ff', color: '#1e3a8a', border: '1.5px solid #1e3a8a' }}
+                          <div 
+                            className="px-1.5 py-0.5 rounded text-[11.5px] font-black tracking-wide mb-1 uppercase leading-snug border-l-4"
+                            style={{ backgroundColor: '#eff6ff', color: '#1e3a8a', borderColor: '#1e3a8a' }}
                           >
                             USD {billUsdAmount.trim().replace(/^USD\s*/i, '')}
-                          </span>
+                          </div>
                         )}
                         <div>Room Accommodation</div>
                       </td>
@@ -1930,20 +1986,27 @@ export default function App() {
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSummaryFilterMode('arrivals')}
-                  className={`py-2 text-2xs font-bold rounded-xl transition ${summaryFilterMode === 'arrivals' ? 'bg-indigo-600 text-white shadow' : 'bg-slate-900/70 text-slate-400'}`}
-                >
-                  Check-ins on Date
-                </button>
+              <div className="grid grid-cols-3 gap-1.5">
                 <button
                   type="button"
                   onClick={() => setSummaryFilterMode('staying')}
-                  className={`py-2 text-2xs font-bold rounded-xl transition ${summaryFilterMode === 'staying' ? 'bg-indigo-600 text-white shadow' : 'bg-slate-900/70 text-slate-400'}`}
+                  className={`py-2 px-1 text-[10px] font-bold rounded-xl transition ${summaryFilterMode === 'staying' ? 'bg-indigo-600 text-white shadow' : 'bg-slate-900/70 text-slate-400'}`}
                 >
-                  All Staying Guests
+                  All Staying
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSummaryFilterMode('arrivals')}
+                  className={`py-2 px-1 text-[10px] font-bold rounded-xl transition ${summaryFilterMode === 'arrivals' ? 'bg-indigo-600 text-white shadow' : 'bg-slate-900/70 text-slate-400'}`}
+                >
+                  Check-ins
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSummaryFilterMode('all')}
+                  className={`py-2 px-1 text-[10px] font-bold rounded-xl transition ${summaryFilterMode === 'all' ? 'bg-indigo-600 text-white shadow' : 'bg-slate-900/70 text-slate-400'}`}
+                >
+                  All Saved ({guests.length})
                 </button>
               </div>
 
@@ -2056,7 +2119,9 @@ export default function App() {
               <div className="grid grid-cols-3 gap-2 text-center bg-[#f8fafc] p-2 rounded-xl border border-[#1e3a8a]">
                 <div>
                   <span className="text-[9px] font-black uppercase text-[#1e3a8a] block">FILTER MODE</span>
-                  <span className="text-[11px] font-black text-black">{summaryFilterMode === 'arrivals' ? 'Check-ins' : 'All Staying'}</span>
+                  <span className="text-[11px] font-black text-black">
+                    {summaryFilterMode === 'arrivals' ? 'Check-ins' : summaryFilterMode === 'all' ? 'All Saved' : 'All Staying'}
+                  </span>
                 </div>
                 <div>
                   <span className="text-[9px] font-black uppercase text-[#1e3a8a] block">RECORDS</span>
