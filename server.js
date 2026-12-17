@@ -216,28 +216,36 @@ function getGeminiApiKey() {
   return String(raw).replace(/^["']|["']$/g, '').trim();
 }
 
+// Lightweight Keep-Alive Health Endpoint
+app.get('/api/health', (req, res) => {
+  res.json({ ok: true, ts: Date.now() });
+});
+
 // Check AI Passport Scanner status
 app.get('/api/passport-status', (req, res) => {
   const apiKey = getGeminiApiKey();
-  res.json({ configured: Boolean(apiKey) });
+  res.json({ configured: Boolean(apiKey), cachedModel: cachedGeminiModel });
 });
 
 let cachedGeminiModel = null;
+const thinkingUnsupportedModels = new Set();
 
 async function discoverActiveGeminiModels(apiKey) {
   try {
     const listUrl = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`;
-    const listRes = await fetch(listUrl);
+    const listRes = await fetch(listUrl, { signal: AbortSignal.timeout(8000) });
     if (!listRes.ok) return [];
     const listData = await listRes.json();
     const valid = (listData.models || [])
       .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
       .map((m) => String(m.name || '').replace(/^models\//, ''))
-      .filter((name) => name && /gemini/i.test(name) && !/embedding|imagen|veo|tts|aqa|robotics|audio/i.test(name));
+      .filter((name) => name && /gemini/i.test(name) && !/embedding|imagen|veo|tts|aqa|robotics|audio|thinking/i.test(name));
 
-    const flashModels = valid.filter((n) => /flash/i.test(n)).sort().reverse();
-    const otherModels = valid.filter((n) => !/flash/i.test(n)).sort().reverse();
-    return [...flashModels, ...otherModels];
+    // Prefer fast Flash-Lite, then standard Flash, then others (newest version first)
+    const flashLite = valid.filter((n) => /flash-lite/i.test(n)).sort().reverse();
+    const flashStd = valid.filter((n) => /flash/i.test(n) && !/flash-lite/i.test(n) && !/pro/i.test(n)).sort().reverse();
+    const others = valid.filter((n) => !/flash/i.test(n)).sort().reverse();
+    return [...flashLite, ...flashStd, ...others];
   } catch (err) {
     console.error('[WARN] Failed to list Gemini models:', err.message);
     return [];
@@ -246,6 +254,7 @@ async function discoverActiveGeminiModels(apiKey) {
 
 // Scan Passport Image with Gemini Vision AI + ICAO 9303 MRZ Checksum Verification
 app.post('/api/scan-passport', async (req, res) => {
+  const startedAt = Date.now();
   try {
     const apiKey = getGeminiApiKey();
     if (!apiKey) {
@@ -270,20 +279,11 @@ app.post('/api/scan-passport', async (req, res) => {
     }
 
     const promptText = [
-      'You are an expert hotel check-in assistant reading a passport bio-data page photo.',
-      'Extract these fields accurately even if the photo is tilted, rotated, or has slight glare.',
-      'Return strictly valid JSON with keys:',
-      '- "fullName": guest full name in Latin/English letters (Given Names + Surname, Title Case).',
-      '- "country": full English country name of nationality (e.g., "Germany", "United Kingdom", "France").',
-      '- "passportNo": exact passport number (uppercase letters and digits only, no spaces).',
-      '- "dob": date of birth formatted strictly as YYYY-MM-DD.',
-      '- "gender": "M" or "F" or "".',
-      '- "mrzLine1": exact 1st line of the bottom Machine Readable Zone (starts with P<, 44 chars, preserve < characters), or "" if unreadable.',
-      '- "mrzLine2": exact 2nd line of the bottom Machine Readable Zone (44 chars, preserve < characters), or "" if unreadable.',
-      'If any field is completely unreadable, return an empty string "" for that field.'
-    ].join('\n');
+      'Read this passport bio-data page photo and return strict JSON:',
+      '{"fullName":"Given Names + Surname in English Title Case","country":"Full English nationality country","passportNo":"UPPERCASE_NO_SPACES","dob":"YYYY-MM-DD","gender":"M or F or empty","mrzLine1":"44-char MRZ line 1 or empty","mrzLine2":"44-char MRZ line 2 or empty"}'
+    ].join(' ');
 
-    const payload = {
+    const buildPayload = (disableThinking) => ({
       contents: [
         {
           parts: [
@@ -297,39 +297,78 @@ app.post('/api/scan-passport', async (req, res) => {
           ]
         }
       ],
-      generationConfig: {
-        temperature: 0.1,
-        responseMimeType: 'application/json'
-      }
-    };
+      generationConfig: disableThinking
+        ? {
+            temperature: 0,
+            responseMimeType: 'application/json',
+            thinkingConfig: { thinkingBudget: 0 }
+          }
+        : {
+            temperature: 0,
+            responseMimeType: 'application/json'
+          }
+    });
 
     const triedModels = new Set();
-    const initialModels = [cachedGeminiModel, 'gemini-3.8-flash', 'gemini-flash-latest', 'gemini-2.5-flash'].filter(Boolean);
+    const initialModels = [
+      cachedGeminiModel,
+      'gemini-2.5-flash-lite',
+      'gemini-flash-lite-latest',
+      'gemini-3.8-flash',
+      'gemini-flash-latest',
+      'gemini-2.5-flash'
+    ].filter(Boolean);
     let geminiResult = null;
+    let modelUsed = '';
     let lastErrorText = '';
+
+    const callGeminiModel = async (model, disableThinking) => {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      return fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(buildPayload(disableThinking)),
+        signal: AbortSignal.timeout(12000)
+      });
+    };
 
     const tryModelList = async (modelList) => {
       for (const model of modelList) {
         if (triedModels.has(model)) continue;
         triedModels.add(model);
 
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-        const apiRes = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
+        try {
+          const useNoThink = !thinkingUnsupportedModels.has(model);
+          let apiRes = await callGeminiModel(model, useNoThink);
 
-        if (apiRes.ok) {
-          cachedGeminiModel = model;
-          geminiResult = await apiRes.json();
-          return { ok: true };
-        }
+          // If model rejects thinkingConfig (400), retry immediately without thinkingConfig
+          if (apiRes.status === 400 && useNoThink) {
+            const errBody = await apiRes.text();
+            if (/thinking/i.test(errBody)) {
+              thinkingUnsupportedModels.add(model);
+              apiRes = await callGeminiModel(model, false);
+            } else {
+              lastErrorText = errBody;
+              console.error(`[WARN] Gemini model ${model} returned 400:`, errBody.slice(0, 300));
+              continue;
+            }
+          }
 
-        lastErrorText = await apiRes.text();
-        console.error(`[WARN] Gemini model ${model} returned ${apiRes.status}:`, lastErrorText.slice(0, 300));
-        if (apiRes.status === 401 || apiRes.status === 403) {
-          return { authError: true };
+          if (apiRes.ok) {
+            cachedGeminiModel = model;
+            modelUsed = model;
+            geminiResult = await apiRes.json();
+            return { ok: true };
+          }
+
+          lastErrorText = await apiRes.text();
+          console.error(`[WARN] Gemini model ${model} returned ${apiRes.status}:`, lastErrorText.slice(0, 300));
+          if (apiRes.status === 401 || apiRes.status === 403) {
+            return { authError: true };
+          }
+        } catch (err) {
+          lastErrorText = err.message;
+          console.error(`[WARN] Gemini model ${model} error:`, err.message);
         }
       }
       return { ok: false };
@@ -389,6 +428,8 @@ app.post('/api/scan-passport', async (req, res) => {
         passportOk: mrz.passportOk,
         dobOk: mrz.dobOk
       },
+      modelUsed,
+      durationMs: Date.now() - startedAt,
       engine: mrz.valid ? 'Gemini Vision AI + MRZ Verified' : 'Gemini Vision AI'
     };
 
